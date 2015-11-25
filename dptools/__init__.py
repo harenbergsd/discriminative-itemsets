@@ -77,7 +77,7 @@ def maximal_discrim_itemsets(minsup, pclass, dthresh, nclasses, databases=None, 
     pclass = list_to_bitarray(tree.nlabels, pclass)
     nclasses = [list_to_bitarray(tree.nlabels, nclass) for nclass in nclasses]
     
-    return [mdi for mdi in dpmax(tree, minsup, pclass, dthresh, nclasses, mfit)]
+    return list(dpmax(tree, minsup, pclass, dthresh, nclasses, mfit))
 
 
 def dpmax(tree, minsup, pclass, dthresh, nclasses, mfit):
