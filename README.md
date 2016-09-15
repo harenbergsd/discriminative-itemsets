@@ -4,20 +4,9 @@ A pure python implementation of an algorithm for mining *discriminative* itemset
 
 Usage
 -----
-To use from the command line:
-```
-$ python -m dptools -h
-```
-
 To use as a python library:
 ```
 >>> import dptools as dp
 ```
 
-
-Tests
------
-To run tests:
-```
-$ python tests.py
-```
+An example using the module in a python script can be found in `example.py`.

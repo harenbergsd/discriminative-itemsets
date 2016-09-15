@@ -40,21 +40,6 @@ def build_tree(databases, minsup):
     return tree
 
 
-def itemsets_from_file(filename):
-    """
-    Returns all the itemsets (as a list of lists of strings) from a given file.
-
-    The text file should have each itemset on one line with spaces between individual items, e.g.:
-        1 20 13
-        2 5 6 123
-        1
-        2 3
-    """
-    with open(filename, "r") as fin:
-        itemsets = [[item for item in line.strip().split()] for line in fin]
-    return itemsets
-
-
 def max_persistent(minsup, databases=None, tree=None):
     if databases==None and tree==None:
         return
@@ -108,8 +93,6 @@ def discriminative(pclass, nclass, databases=None, tree=None, minsup=0, iteratio
 
 def psets(tree, minsup, mfit):
     """
-    Performs the fpmax algorithm on the given tree to yield all *maximal* frequent itemsets. 
-
     Parameters
     ----------
     tree : DPTree
