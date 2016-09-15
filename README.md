@@ -11,7 +11,7 @@ $ python -m dptools -h
 
 To use as a python library:
 ```
->>> import dptools as fp
+>>> import dptools as dp
 ```
 
 
