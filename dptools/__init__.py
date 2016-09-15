@@ -1,12 +1,6 @@
-"""
-A pure python implementation of the FP-growth and FPmax algorithm.
-"""
-
 import math
-import argparse
 import itertools 
 import collections
-import bitarray as ba
 
 
 __author__ = "Steve Harenberg <harenbergsd@gmail.com>"
@@ -39,11 +33,9 @@ def build_tree(databases, minsup):
     tree = DPTree(nlabels)
     tree.rank = rank
     for i,db in enumerate(databases):
-        labels = nlabels*ba.bitarray("0")
-        labels[i] = 1
         for itemset in db:
             itemset.sort(key=rank.get, reverse=True)
-            tree.insert_itemset(itemset, labels)
+            tree.insert_itemset(itemset, set([i]))
     
     return tree
 
@@ -63,24 +55,58 @@ def itemsets_from_file(filename):
     return itemsets
 
 
-def maximal_discrim_itemsets(minsup, pclass, dthresh, nclasses, databases=None, tree=None):
-    """ Initiates the fpmax algorithm """
+def max_persistent(minsup, databases=None, tree=None):
     if databases==None and tree==None:
         return
-
     if databases != None:
         tree = build_tree(databases, minsup)
+        minsup = math.ceil(minsup*len(databases))
+    else:
+        minsup = math.ceil(minsup*len(tree.root.labels))
 
-    minsup = math.ceil(minsup*len(pclass))
     mfit = MFITree(tree.rank)
-    
-    pclass = list_to_bitarray(tree.nlabels, pclass)
-    nclasses = [list_to_bitarray(tree.nlabels, nclass) for nclass in nclasses]
-    
-    return list(dpmax(tree, minsup, pclass, dthresh, nclasses, mfit))
+    return list(psets(tree, minsup, mfit))
 
 
-def dpmax(tree, minsup, pclass, dthresh, nclasses, mfit):
+def discriminative(pclass, nclass, databases=None, tree=None, minsup=0, iterations=1):
+    if databases==None and tree==None:
+        return
+    if databases != None:
+        tree = build_tree(databases, 0)
+        minsup = math.ceil(minsup*len(databases))
+    else:
+        minsup = math.ceil(minsup*len(tree.root.labels))
+    
+    if type(pclass) == list:
+        pclass = set(pclass)
+    if type(nclass) == list:
+        nclass = set(nclass)
+
+    global best_score, best_dset, best_labels, output
+
+    output = set([])
+    for i in range(iterations):
+        used_labels = set([])
+        while len(used_labels) < len(pclass)+len(nclass):
+            lbound = probe(tree, pclass, nclass, used_labels, minsup) - 0.0000001
+            best_score = lbound
+            best_dset = set([])
+            best_labels = set([])
+
+            dsets(tree, pclass, nclass, used_labels, minsup)
+            
+            used_labels |= best_labels
+            
+            if best_score==lbound and len(used_labels)==0:
+                return output
+
+            if len(best_dset) > 0:
+                output.add(tuple(best_dset))
+
+    return list(output)
+
+
+def psets(tree, minsup, mfit):
     """
     Performs the fpmax algorithm on the given tree to yield all *maximal* frequent itemsets. 
 
@@ -96,53 +122,113 @@ def dpmax(tree, minsup, pclass, dthresh, nclasses, mfit):
     lists of strings
         *Maximal* Set of items that has occurred in minsup itemsets.
     """
-    # Yield all MFIs from the given tree
-    if tree.is_path and len(tree.cond_items)>0:
-        mfi = get_discrim(tree, dthresh, pclass, nclasses)
+    items = sorted(tree.nodes.keys(), key=mfit.rank.get)
+    mfi = tree.cond_items + items
+    if tree.is_path:
         if not mfit.contains(mfi):
             mfi.reverse()
-            mfit.insert_itemset(mfi)
             mfit.cache = mfi
+            mfit.insert_itemset(mfi)
             yield mfi
     else:
-        # Check if the tree will produce a subset already produced
-        items = sorted(tree.nodes.keys(), key=tree.rank.get)
-        maxset = tree.cond_items + items
-        if mfit.contains(maxset):
+         # Check if the tree will produce a subset already produced
+        if mfit.contains(mfi):
             return 
-        # Create conditional tree for each item above the support threshold
-        items = [i for i in items if support(i,tree,pclass)>=minsup]
-        for item in items:
-            cond_tree = tree.conditional_tree(item, minsup, pclass)
-            for mfi in dpmax(cond_tree, minsup, pclass, dthresh, nclasses, mfit):
-                yield mfi
-
-
-def get_discrim(tree, dthresh, pclass, nclasses):
-    """ docstring """
-    node = tree.leaf
-    while node != None:
-        pfreq = float((node.labels & pclass).count())/pclass.count()
         
-        is_valid = True
-        for nclass in nclasses:
-            nfreq = float((node.labels & nclass).count())/nclass.count()
-            if nfreq != 0:
-                score = (pfreq)/(nfreq)
+        # Create conditional tree for each item above the support threshold
+        for item in items:
+            if support(item, tree) >= minsup:
+                cond_tree = tree.conditional_tree(item, minsup)
+                for mfi in psets(cond_tree, minsup, mfit):
+                    yield mfi
+        
+
+
+def dsets(tree, pclass, nclass, used_labels, minsup=0):
+    global best_score, best_dset, best_labels
+    
+    items = tree.nodes.keys()
+    for item in items:
+        labels = tree.labels(item)
+        psup = len(labels & pclass)
+        nsup = len(labels & nclass)
+        
+        if psup+nsup < minsup:
+            continue
+
+        if labels.issubset(used_labels):
+            continue
+
+        score = information_gain(len(pclass), len(nclass), psup, nsup)
+        
+        if score > best_score:
+            dset = tree.cond_items + [item]
+            if tuple(dset) in output:
+                score = -1
             else:
-                score = pfreq/0.00000000001
-            if score < dthresh:
-                is_valid = False
-                break
+                best_score = score
+                best_dset = dset
+                best_labels = labels
+        
+        upperbound = ig_upperbound(len(pclass), len(nclass), psup, nsup)
+        if upperbound > best_score:
+            cond_tree = tree.conditional_tree(item, minsup)
+            dsets(cond_tree, pclass, nclass, used_labels, minsup)
 
-        if is_valid:
-            if node == tree.root:
-                return tree.cond_items
-            return tree.cond_items + [node.item] + node.itempath_to_root()
 
-        node = node.parent
+def probe(tree, pclass, nclass, used_labels, minsup=0, best_score=-1):
+    items = tree.nodes.keys()
+    
+    score = {}
+    for item in items:
+        labels = tree.labels(item)
+        psup = len(labels & pclass)
+        nsup = len(labels & nclass)
+        
+        if psup+nsup < minsup:
+            continue
+        if labels.issubset(used_labels):
+            continue
+        dset = tree.cond_items + [item]
+        if tuple(dset) in output:
+            continue
 
-    return []
+        score[item] = information_gain(len(pclass), len(nclass), psup, nsup)
+
+    if len(score) == 0:
+        return best_score
+    
+    best_item = max(score, key=score.get)
+    if score[best_item] < best_score:
+        return best_score
+    else:
+        cond_tree = tree.conditional_tree(best_item)
+        return probe(cond_tree, pclass, nclass, used_labels, minsup, score[best_item])
+
+
+def log2(n):
+    if n == 0:
+        return 0
+    return math.log(n,2)
+
+
+def entropy(m, n):
+    tot = float(m + n)
+    if tot == 0:
+        return 0
+    return -1*m/tot*log2(m/tot) - n/tot*log2(n/tot)
+
+
+def information_gain(gp, gm, gpg, gmg):
+    g = float(gp + gm)
+    return entropy(gp, gm) - (gpg+gmg)/g*entropy(gpg, gmg) - (g-gpg-gmg)/g*entropy(gp-gpg, gm-gmg)
+
+
+def ig_upperbound(gp, gm, gpg, gmg):
+    g = float(gp + gm)
+    ig1 = entropy(gp, gm) - (g-gpg)/g * entropy(gp-gpg, gm)
+    ig2 = entropy(gp, gm) - (g-gmg)/g * entropy(gp, gm-gmg)
+    return max(ig1, ig2)
 
 
 def write_itemsets(itemsets, filename):
@@ -158,31 +244,29 @@ def write_itemsets(itemsets, filename):
             f.write(string)
 
 
-def support(item, tree, clabels):
-    labels = tree.nlabels*ba.bitarray("0")
-    for n in tree.nodes[item]:
-        labels |= n.labels
-    return (labels & clabels).count()
+def support(item, tree):
+    return len(tree.labels(item))
 
 
-def list_to_bitarray(size, L):
-    barray = size*ba.bitarray("0")
-    for i in L:
-        barray[i] = 1
-    return barray
 
 
 class DPTree(object):
     def __init__(self, nlabels):
         self.nlabels = nlabels
-        self.root = DPNode(None, nlabels*ba.bitarray("0"))
-        self.leaf = self.root
+        self.root = DPNode(None, set([]))
         self.nodes = collections.defaultdict(list)
         self.cond_items = []
         self.rank = {}
+
+
+    def labels(self, item):
+        labels = set([])
+        for n in self.nodes[item]:
+            labels |= n.labels
+        return labels
     
     
-    def conditional_tree(self, cond_item, minsup, pclass):
+    def conditional_tree(self, cond_item, minsup=0, pclass=None):
         """ 
         Creates and returns the subtree of self conditioned on cond_item.
         
@@ -198,14 +282,18 @@ class DPTree(object):
         cond_tree : DPTree
         """
         branches = []
-        labels = collections.defaultdict(lambda: self.nlabels*ba.bitarray("0"))
+        labels = collections.defaultdict(set)
         for node in self.nodes[cond_item]:
             branch = node.itempath_to_root(reverse=True)
             branches.append(branch)
             for item in branch:
                 labels[item] |= node.labels
         
-        items = [item for item in labels if (labels[item] & pclass).count() >= minsup]
+        items = []
+        if pclass == None:
+            items = [item for item in labels if len(labels[item]) >= minsup]
+        else:
+            items = [item for item in labels if len(labels[item] & pclass) >= minsup]
         branches = [[item for item in b if item in items] for b in branches]
 
         cond_tree = DPTree(self.nlabels)
@@ -248,9 +336,7 @@ class DPTree(object):
             child_node = DPNode(item, labels.copy(), node)
             self.nodes[item].append(child_node)
             node = child_node
-            self.leaf = node
         
-    
 
     @property
     def is_path(self):
@@ -260,6 +346,37 @@ class DPTree(object):
             if len(self.nodes[i])>1 or len(self.nodes[i][0].children)>1:
                 return False
         return True
+
+
+    def write_dot(self):
+        """ Writes the tree to a dot file for use in GraphViz. """
+        with open("graph.dot", "w") as dotfile:
+            dotfile.write("digraph G {\n\n")
+            dotfile.write("margin=\"0,0\";\n")
+            dotfile.write("node [fillcolor=gray]\n\n")
+     
+            nodes = []
+            for item in self.nodes.keys():
+                nodes += self.nodes[item]
+            nodes.append(self.root)
+            
+            node_map = {}
+            for i,node in enumerate(nodes):
+                node_map[node] = i
+                dotfile.write(str(i)+" [label=\""+str(node.item)+": {")
+                for j,label in enumerate(node.labels):
+                    dotfile.write(str(label))
+                    if j < len(node.labels)-1:
+                        dotfile.write(",")
+                dotfile.write("}\", shape=circle]\n")
+            dotfile.write("\n\n")
+    
+            for i,node in enumerate(nodes):
+                parent = node.parent
+                if not parent == None:
+                    dotfile.write(str(node_map[parent])+"->"+str(i)+"\n")
+    
+            dotfile.write("\n\n}")
 
 
 
@@ -287,6 +404,13 @@ class DPNode(object):
             path.reverse()
         
         return path
+
+    
+    def all_children(self):
+        nodes = self.children.values()
+        for child in nodes:
+            nodes += child.all_children()
+        return nodes
 
 
 
