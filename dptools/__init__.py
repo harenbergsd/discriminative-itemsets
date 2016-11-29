@@ -1,18 +1,20 @@
 import math
 import itertools 
 import collections
+import networkx as nx
 
 
 __author__ = "Steve Harenberg <harenbergsd@gmail.com>"
 
 
-def build_tree(databases, minsup):
+def build_tree(communities, minsup=0):
     """ 
     Creates an DPTree for the given itemsets and minimum support.
     
     Parameters
     ----------
-    itemsets : list of lists of strings
+    communities: triple nested list of strings
+        list of communities (lists of strings) for each graph
     minsup : int
         The minimum support threshold.
 
@@ -20,37 +22,115 @@ def build_tree(databases, minsup):
     -------
     tree : DPTree
     rank : dictionary
-        Maps each item (string) to an int to define an ordering.
+        Maps each node (string) to an int to define an ordering.
     """
+    ngraphs = len(communities)
+
+    # Find total number of appearances of every node
     count = collections.defaultdict(int)
-    for item in itertools.chain.from_iterable([itemset for db in databases for itemset in db]):
-        count[item] += 1
-    items = sorted([item for item in count if count[item] >= minsup], key=count.get)
-    rank = {item:i for i,item in enumerate(items)}
-    databases = [[[item for item in itemset if item in rank] for itemset in db] for db in databases]
+    for i in range(ngraphs):
+        for community in communities[i]:
+            for v in community:
+                count[v] += 1
     
-    nlabels = len(databases)
-    tree = DPTree(nlabels)
+    # Rank nodes so that low appearance comes first
+    nodes = sorted([v for v in count if count[v] >= minsup], key=count.get)
+    rank = {v:i for i,v in enumerate(nodes)}    # break up any ties
+    
+    # Insert all communities into DPTree
+    tree = DPTree()
     tree.rank = rank
-    for i,db in enumerate(databases):
-        for itemset in db:
-            itemset.sort(key=rank.get, reverse=True)
-            tree.insert_itemset(itemset, set([i]))
+    tree.cond_labels = set(range(ngraphs))
+    for i in range(ngraphs):
+        for community in communities[i]:
+            comm = sorted([v for v in community if v in rank], key=rank.get, reverse=True)
+            tree.insert_itemset(comm, {i})
     
     return tree
 
 
-def max_persistent(minsup, databases=None, tree=None):
-    if databases==None and tree==None:
+def max_persistent(graph, minsup, communities=None, tree=None):
+    if communities==None and tree==None:
         return
-    if databases != None:
-        tree = build_tree(databases, minsup)
-        minsup = math.ceil(minsup*len(databases))
-    else:
-        minsup = math.ceil(minsup*len(tree.root.labels))
-
+    if communities != None:
+        tree = build_tree(communities, minsup)
+    minsup = minsup*len(tree.root.labels)
+    
+    items = tree.nodes.keys()
+    graph = graph.subgraph(items)    # make a copy of the graph
     mfit = MFITree(tree.rank)
-    return list(psets(tree, minsup, mfit))
+    
+    return [c for c in psets(tree, graph, minsup, mfit)]
+
+
+
+
+def psets(tree, graph, minsup, mfit):
+    """
+    Parameters
+    ----------
+    tree : DPTree
+    minsup : int
+    mfit : MFITree
+        Keeps track of what itemsets have already been output.
+
+    Yields
+    ------
+    lists of strings
+        *Maximal* Set of nodes that has occurred in minsup communities (across graphs).
+    """
+    # When we have a path, we take the connect components, rather than the whole path
+    if tree.is_path:
+        for G in nx.connected_component_subgraphs(graph):
+            mfi = sorted(tree.cond_items+G.nodes(), key=mfit.rank.get)
+            if not mfit.contains(mfi):
+                mfi.reverse()
+                mfit.cache = mfi
+                mfit.insert_itemset(mfi)
+                yield mfi
+    else:
+        nodes = sorted(tree.nodes.keys(), key=tree.rank.get)
+        
+        # Check if the tree will produce a subset already produced
+        # TODO: Should I check all connected components of G instead?
+        mfi = sorted(tree.cond_items + nodes, key=mfit.rank.get)
+        if mfit.contains(mfi):
+            return 
+        
+        
+        newgraph = nx.Graph()
+        if len(tree.cond_items) == 0:
+            ok = set(tree.rank.keys())
+        else:
+            ok = set(graph[tree.cond_items[-1]])
+        done = set()
+        for node in reversed(nodes):
+            if node in ok:
+                print node
+                newgraph.add_node(node)
+                for v in graph[node]:
+                    if v in done:
+                        continue
+                    print "  "+v
+                    inter = graph[node][v]["labels"] & tree.cond_labels
+                    newgraph.add_edge(node, v, labels=inter)
+                    if len(newgraph[node][v]) >= minsup:
+                        ok.add(v)
+            done.add(node)
+        print ok
+        # TODO: loop through edges make sure over minsup
+        # TODO: can I only use one graph and keep removing onde?
+        exit()
+        
+
+
+        ## Create conditional tree for each item above the support threshold
+        #for item in nodes:
+        #    cond_tree = tree.conditional_tree(item, minsup)
+        #    cond_tree.cond_labels = edge_labels.copy()
+        #    for mfi in psets(cond_tree, minsup, mfit, elabels):
+        #        yield mfi
+
 
 
 def discriminative(pclass, nclass, databases=None, tree=None, minsup=0, iterations=1):
@@ -74,11 +154,12 @@ def discriminative(pclass, nclass, databases=None, tree=None, minsup=0, iteratio
         used_labels = set([])
         while len(used_labels) < len(pclass)+len(nclass):
             lbound = probe(tree, pclass, nclass, used_labels, minsup) - 0.0000001
+            print "lbound = "+str(lbound)
             best_score = lbound
             best_dset = set([])
             best_labels = set([])
 
-            dsets(tree, pclass, nclass, used_labels, minsup)
+            dsets(tree, pclass, nclass, used_labels, minsup, "")
             
             used_labels |= best_labels
             
@@ -86,48 +167,16 @@ def discriminative(pclass, nclass, databases=None, tree=None, minsup=0, iteratio
                 return output
 
             if len(best_dset) > 0:
+                print best_dset, best_score, len(best_labels&pclass), len(best_labels&nclass)
                 output.add(tuple(best_dset))
 
     return list(output)
 
 
-def psets(tree, minsup, mfit):
-    """
-    Parameters
-    ----------
-    tree : DPTree
-    minsup : int
-    mfit : MFITree
-        Keeps track of what itemsets have already been output.
-
-    Yields
-    ------
-    lists of strings
-        *Maximal* Set of items that has occurred in minsup itemsets.
-    """
-    items = sorted(tree.nodes.keys(), key=mfit.rank.get)
-    mfi = tree.cond_items + items
-    if tree.is_path:
-        if not mfit.contains(mfi):
-            mfi.reverse()
-            mfit.cache = mfi
-            mfit.insert_itemset(mfi)
-            yield mfi
-    else:
-         # Check if the tree will produce a subset already produced
-        if mfit.contains(mfi):
-            return 
-        
-        # Create conditional tree for each item above the support threshold
-        for item in items:
-            if support(item, tree) >= minsup:
-                cond_tree = tree.conditional_tree(item, minsup)
-                for mfi in psets(cond_tree, minsup, mfit):
-                    yield mfi
         
 
 
-def dsets(tree, pclass, nclass, used_labels, minsup=0):
+def dsets(tree, pclass, nclass, used_labels, minsup=0, space=""):
     global best_score, best_dset, best_labels
     
     items = tree.nodes.keys()
@@ -155,8 +204,9 @@ def dsets(tree, pclass, nclass, used_labels, minsup=0):
         
         upperbound = ig_upperbound(len(pclass), len(nclass), psup, nsup)
         if upperbound > best_score:
+            #print space + str(item) +":"+str(upperbound)+", "+str(best_score)+", "+str(score)
             cond_tree = tree.conditional_tree(item, minsup)
-            dsets(cond_tree, pclass, nclass, used_labels, minsup)
+            dsets(cond_tree, pclass, nclass, used_labels, minsup, space+"\t")
 
 
 def probe(tree, pclass, nclass, used_labels, minsup=0, best_score=-1):
@@ -227,18 +277,12 @@ def write_itemsets(itemsets, filename):
             f.write(string)
 
 
-def support(item, tree):
-    return len(tree.labels(item))
-
-
-
-
 class DPTree(object):
-    def __init__(self, nlabels):
-        self.nlabels = nlabels
+    def __init__(self):
         self.root = DPNode(None, set([]))
         self.nodes = collections.defaultdict(list)
         self.cond_items = []
+        self.cond_labels = set([])
         self.rank = {}
 
 
@@ -249,7 +293,21 @@ class DPTree(object):
         return labels
     
     
-    def conditional_tree(self, cond_item, minsup=0, pclass=None):
+    def support(self, item):
+        return len(self.labels(item))
+    
+    
+    def edge_labels(self, item, elabels):
+        labels = set([])
+        for v in self.cond_items:
+            edge = (v, item)
+            if item < v:
+                edge = (item, v)
+            labels |= elabels[edge]
+        return labels 
+    
+    
+    def conditional_tree(self, cond_item, minsup=0):
         """ 
         Creates and returns the subtree of self conditioned on cond_item.
         
@@ -266,22 +324,28 @@ class DPTree(object):
         """
         branches = []
         labels = collections.defaultdict(set)
+        count = collections.defaultdict(int)
         for node in self.nodes[cond_item]:
             branch = node.itempath_to_root(reverse=True)
             branches.append(branch)
             for item in branch:
                 labels[item] |= node.labels
+                count[item] += node.count
         
-        items = []
-        if pclass == None:
-            items = [item for item in labels if len(labels[item]) >= minsup]
-        else:
-            items = [item for item in labels if len(labels[item] & pclass) >= minsup]
-        branches = [[item for item in b if item in items] for b in branches]
+        lcount = {item:len(labels[item]) for item in labels}
+        items = [item for item in lcount if lcount[item] >= minsup]
+        branches = [sorted([item for item in b if item in items], key=count.get, reverse=True) for b in branches]
+        #branches = [sorted([item for item in b if item in items], key=lcount.get, reverse=True) for b in branches]
 
-        cond_tree = DPTree(self.nlabels)
+        cond_tree = DPTree()
+        items.sort(key=count.get)
+        rank = {item:i for i,item in enumerate(items)}
+        cond_tree.rank = rank
+
         for i,branch in enumerate(branches):
-            cond_tree.insert_itemset(branch, self.nodes[cond_item][i].labels)
+            cond_labels = self.nodes[cond_item][i].labels
+            cond_count = self.nodes[cond_item][i].count
+            cond_tree.insert_itemset(branch, cond_labels, cond_count)
         cond_tree.cond_items = self.cond_items + [cond_item]
         cond_tree.rank = self.rank
         
@@ -309,6 +373,7 @@ class DPTree(object):
             if item in node.children:
                 child = node.children[item]
                 child.labels |= labels
+                child.count += count
                 node = child
                 index += 1
             else:
@@ -316,7 +381,7 @@ class DPTree(object):
         
         # Insert any remaining items
         for item in itemset[index:]:
-            child_node = DPNode(item, labels.copy(), node)
+            child_node = DPNode(item, labels.copy(), count, node)
             self.nodes[item].append(child_node)
             node = child_node
         
@@ -365,8 +430,9 @@ class DPTree(object):
 
 
 class DPNode(object):
-    def __init__(self, item, labels, parent=None):
+    def __init__(self, item, labels, count=1, parent=None):
         self.item = item    
+        self.count = count
         self.labels = labels
         self.parent = parent
         self.children = collections.defaultdict(DPNode)
@@ -406,7 +472,7 @@ class MFITree(object):
         self.rank = rank
     
     
-    def insert_itemset(self, itemset, count=1):
+    def insert_itemset(self, itemset):
         """ 
         Inserts a list of items into the tree.
         
@@ -414,8 +480,6 @@ class MFITree(object):
         ----------
         itemset : list 
             Items that will be inserted into the tree.
-        count : int
-            The number of occurrences of the itemset.
         """
         # Follow existing path in tree as long as possible
         index = 0
@@ -430,7 +494,7 @@ class MFITree(object):
         
         # Insert any remaining items
         for item in itemset[index:]:
-            child_node = self.Node(item, count, node)
+            child_node = self.Node(item, node)
             self.nodes[item].append(child_node)
             node = child_node
 
@@ -468,7 +532,7 @@ class MFITree(object):
     
     
     class Node(object):
-        def __init__(self, item, count=1, parent=None):
+        def __init__(self, item, parent=None):
             self.item = item    
             self.parent = parent
             self.children = collections.defaultdict(MFITree.Node)
