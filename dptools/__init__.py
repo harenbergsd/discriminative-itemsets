@@ -38,8 +38,7 @@ def build_tree(communities, minsup=0):
     rank = {v:i for i,v in enumerate(nodes)}    # break up any ties
     
     # Insert all communities into DPTree
-    tree = DPTree()
-    tree.rank = rank
+    tree = DPTree(rank)
     tree.cond_labels = set(range(ngraphs))
     for i in range(ngraphs):
         for community in communities[i]:
@@ -64,7 +63,6 @@ def max_persistent(graph, minsup, communities=None, tree=None):
 
 
 
-
 def psets(tree, graph, minsup, mfit):
     """
     Parameters
@@ -79,57 +77,25 @@ def psets(tree, graph, minsup, mfit):
     lists of strings
         *Maximal* Set of nodes that has occurred in minsup communities (across graphs).
     """
-    # When we have a path, we take the connect components, rather than the whole path
+    items = tree.nodes.keys()
+    largest_set = sorted(tree.cond_items+items, key=mfit.rank.get)
     if tree.is_path:
-        for G in nx.connected_component_subgraphs(graph):
-            mfi = sorted(tree.cond_items+G.nodes(), key=mfit.rank.get)
-            if not mfit.contains(mfi):
-                mfi.reverse()
-                mfit.cache = mfi
-                mfit.insert_itemset(mfi)
-                yield mfi
+        if not mfit.contains(largest_set):
+            largest_set.reverse()
+            mfit.cache = largest_set
+            mfit.insert_itemset(largest_set)
+            yield largest_set
     else:
-        nodes = sorted(tree.nodes.keys(), key=tree.rank.get)
-        
-        # Check if the tree will produce a subset already produced
-        # TODO: Should I check all connected components of G instead?
-        mfi = sorted(tree.cond_items + nodes, key=mfit.rank.get)
-        if mfit.contains(mfi):
-            return 
-        
-        
-        newgraph = nx.Graph()
-        if len(tree.cond_items) == 0:
-            ok = set(tree.rank.keys())
-        else:
-            ok = set(graph[tree.cond_items[-1]])
-        done = set()
-        for node in reversed(nodes):
-            if node in ok:
-                print node
-                newgraph.add_node(node)
-                for v in graph[node]:
-                    if v in done:
-                        continue
-                    print "  "+v
-                    inter = graph[node][v]["labels"] & tree.cond_labels
-                    newgraph.add_edge(node, v, labels=inter)
-                    if len(newgraph[node][v]) >= minsup:
-                        ok.add(v)
-            done.add(node)
-        print ok
-        # TODO: loop through edges make sure over minsup
-        # TODO: can I only use one graph and keep removing onde?
-        exit()
-        
-
-
-        ## Create conditional tree for each item above the support threshold
-        #for item in nodes:
-        #    cond_tree = tree.conditional_tree(item, minsup)
-        #    cond_tree.cond_labels = edge_labels.copy()
-        #    for mfi in psets(cond_tree, minsup, mfit, elabels):
-        #        yield mfi
+        # Loop over each item in tree creating another conditional tree
+        items.sort(key=tree.rank.get)
+        for item in items:
+            # Check if the tree will produce a subset already produced
+            if mfit.contains(largest_set):
+                return 
+            largest_set.remove(item)
+            cond_tree = tree.conditional_tree(item, minsup)
+            for mfi in psets(cond_tree, minsup, mfit):
+                yield mfi
 
 
 
@@ -174,7 +140,6 @@ def discriminative(pclass, nclass, databases=None, tree=None, minsup=0, iteratio
 
 
         
-
 
 def dsets(tree, pclass, nclass, used_labels, minsup=0, space=""):
     global best_score, best_dset, best_labels
@@ -278,12 +243,12 @@ def write_itemsets(itemsets, filename):
 
 
 class DPTree(object):
-    def __init__(self):
+    def __init__(self, rank=None):
         self.root = DPNode(None, set([]))
         self.nodes = collections.defaultdict(list)
         self.cond_items = []
         self.cond_labels = set([])
-        self.rank = {}
+        self.rank = rank
 
 
     def labels(self, item):
@@ -322,6 +287,7 @@ class DPTree(object):
         -------
         cond_tree : DPTree
         """
+        # Find all path from root node to nodes for item
         branches = []
         labels = collections.defaultdict(set)
         count = collections.defaultdict(int)
@@ -332,22 +298,20 @@ class DPTree(object):
                 labels[item] |= node.labels
                 count[item] += node.count
         
+        # Define new ordering
         lcount = {item:len(labels[item]) for item in labels}
         items = [item for item in lcount if lcount[item] >= minsup]
-        branches = [sorted([item for item in b if item in items], key=count.get, reverse=True) for b in branches]
-        #branches = [sorted([item for item in b if item in items], key=lcount.get, reverse=True) for b in branches]
-
-        cond_tree = DPTree()
-        items.sort(key=count.get)
+        items.sort(key=lcount.get)
         rank = {item:i for i,item in enumerate(items)}
-        cond_tree.rank = rank
 
+        # Create conditional tree
+        cond_tree = DPTree(rank)
         for i,branch in enumerate(branches):
+            branch = sorted([item for item in branch if item in rank], key=rank.get, reverse=True)
             cond_labels = self.nodes[cond_item][i].labels
             cond_count = self.nodes[cond_item][i].count
             cond_tree.insert_itemset(branch, cond_labels, cond_count)
         cond_tree.cond_items = self.cond_items + [cond_item]
-        cond_tree.rank = self.rank
         
         return cond_tree
     
