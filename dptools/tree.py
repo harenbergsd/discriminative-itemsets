@@ -158,8 +158,8 @@ class DPTree(object):
             if len(self.nodes[i])>1 or len(self.nodes[i][0].children)>1:
                 return False
         return True
-
-
+    
+    
     def write_dot(self):
         """ Writes the tree to a dot file for use in GraphViz. """
         with open("graph.dot", "w") as dotfile:

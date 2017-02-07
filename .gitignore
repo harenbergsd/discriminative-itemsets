@@ -1,3 +1,4 @@
 dptools/*.pyc
 discriminative.txt
 frequent.txt
+*.swp
