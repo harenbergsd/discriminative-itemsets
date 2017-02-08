@@ -158,6 +158,14 @@ class DPTree(object):
             if len(self.nodes[i])>1 or len(self.nodes[i][0].children)>1:
                 return False
         return True
+    
+    
+    @property
+    def items(self):
+        items = []
+        for i in self.nodes:
+            items += [i]*len(self.nodes[i])
+        return items
 
 
     def write_dot(self):
