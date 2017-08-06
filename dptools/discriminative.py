@@ -1,5 +1,5 @@
 import math
-from tree import *
+from .tree import *
 
 # Global variables used in the algorithm
 DSET    = None
@@ -16,9 +16,8 @@ def most_discriminative(pclass, nclass, communities=None, tree=None, minsup=0):
     if communities==None and tree==None:
         return
     if communities != None:
-        tree = build_tree(communities, 0)
-    minsup = minsup*len(tree.root.labels)
-    
+        tree = build_tree(communities, minsup)
+
     if type(pclass) == list:
         pclass = set(pclass)
     if type(nclass) == list:
@@ -36,7 +35,7 @@ def most_discriminative(pclass, nclass, communities=None, tree=None, minsup=0):
 def dset(tree, pclass, nclass, minsup=0):
     global DSET, SCORE, LABELS
     
-    items = tree.nodes.keys()
+    items = sorted(tree.nodes.keys(), key=tree.rank.get, reverse=True)
     for item in items:
         labels = tree.labels(item)
         psup = len(labels & pclass)
