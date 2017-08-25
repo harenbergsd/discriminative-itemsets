@@ -1,5 +1,5 @@
-from discriminative import *
-from persistent import *
+from .discriminative import *
+from .persistent import *
 
 
 __author__ = "Steve Harenberg <harenbergsd@gmail.com>"
