@@ -21,13 +21,18 @@ def build_tree(communities, minsup=0):
 
     # Find total number of appearances of every node
     count = collections.defaultdict(int)
+    gcount = collections.defaultdict(int)
     for i in range(ngraphs):
+        done = set([])
         for community in communities[i]:
             for v in community:
+                if not v in done:
+                    done.add(v)
+                    gcount[v] += 1
                 count[v] += 1
     
     # Rank nodes so that low appearance comes first
-    nodes = sorted([v for v in count if count[v] >= minsup], key=count.get)
+    nodes = sorted([v for v in count if gcount[v] >= minsup], key=count.get)
     rank = {v:i for i,v in enumerate(nodes)}    # break up any ties
     
     # Insert all communities into DPTree
@@ -72,7 +77,7 @@ class DPTree(object):
         return labels 
     
     
-    def conditional_tree(self, cond_item, minsup=0):
+    def conditional_tree(self, cond_item, minsup=0, pclass=None):
         """ 
         Creates and returns the subtree of self conditioned on cond_item.
         
@@ -99,7 +104,10 @@ class DPTree(object):
                 count[item] += node.count
         
         # Define new ordering
-        lcount = {item:len(labels[item]) for item in labels}
+        if pclass == None:
+            lcount = {item:len(labels[item]) for item in labels}
+        else:
+            lcount = {item:len(labels[item]&pclass) for item in labels}
         items = [item for item in lcount if lcount[item] >= minsup]
         items.sort(key=lcount.get)
         rank = {item:i for i,item in enumerate(items)}
